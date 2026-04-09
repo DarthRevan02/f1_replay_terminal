@@ -5,7 +5,7 @@ config.py — Season config, team colors, cache settings.
 import os
 
 # ── Season ────────────────────────────────────────────────
-YEAR = 2026
+YEAR = 2024
 
 # ── Cache ─────────────────────────────────────────────────
 CACHE_DIR = os.path.join(os.path.dirname(__file__), ".ff1_cache")

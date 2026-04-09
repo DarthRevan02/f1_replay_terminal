@@ -1,30 +1,235 @@
 """
-animator.py — Renders the F1 race replay animation using matplotlib.
-
-Usage (from Python):
-    from animator import RaceAnimator
-    anim = RaceAnimator(session)
-    anim.show()                    # interactive window
-    anim.save("bahrain_2026.mp4")  # export video
+animator.py — Renders the F1 race replay using the Arcade game library.
+ 
+Controls:
+    SPACE       Pause / Resume
+    R           Restart
+    UP / DOWN   Speed up / slow down
+    1–6         Set speed directly (0.5x, 1x, 2x, 5x, 10x, 20x)
+    ESC         Quit
 """
-
+ 
 import datetime
-import matplotlib.pyplot as plt
-import matplotlib.animation as animation
-import matplotlib.patches as mpatches
 import numpy as np
+import arcade
 import fastf1
-
+ 
 import config
 import data_loader
 import track_map
-
-
+ 
+ 
+# ── Constants ────────────────────────────────────────────────────────────────
+WINDOW_W   = 1400
+WINDOW_H   = 900
+BG_COLOR   = (15, 15, 15)
+TRACK_DARK = (42, 42, 42)
+TRACK_MID  = (68, 68, 68)
+ 
+SPEED_STEPS = [0.5, 1, 2, 5, 10, 20]
+ 
+CAR_RADIUS  = 8
+LABEL_SIZE  = 10
+CORNER_SIZE = 9
+ 
+ 
+def _hex(h: str) -> tuple[int, int, int]:
+    """Convert '#RRGGBB' to (R, G, B) int tuple."""
+    h = h.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+ 
+ 
+class RaceWindow(arcade.Window):
+    """Main Arcade window for the race replay."""
+ 
+    def __init__(self, session: fastf1.core.Session, frame_step: float, fps: int):
+        super().__init__(WINDOW_W, WINDOW_H, "F1 Race Replay", resizable=True)
+        arcade.set_background_color(BG_COLOR)
+ 
+        self.session    = session
+        self.frame_step = frame_step
+        self.fps        = fps
+ 
+        print("[animator] Building driver metadata …")
+        self.meta = data_loader.get_driver_meta(session)
+ 
+        print("[animator] Synchronising positions …")
+        self.time_axis, self.positions = data_loader.build_synchronized_positions(
+            session, frame_step
+        )
+ 
+        print("[animator] Extracting track layout …")
+        self.track_xy, self.corners = track_map.get_track_from_circuit_info(session)
+        self.bounds = track_map.get_track_bounds(self.track_xy, margin=300)
+ 
+        self.frame_idx    = 0
+        self.paused       = False
+        self.speed_idx    = 1
+        self._accumulator = 0.0
+ 
+        self.n_frames = len(self.time_axis)
+        self.drivers  = [d for d in self.positions if d in self.meta]
+ 
+        self._compute_transform()
+        self._track_list = self._build_track_shapes()
+ 
+        print(f"[animator] Ready — {self.n_frames} frames, {len(self.drivers)} drivers")
+ 
+    # ── Coordinate transform ──────────────────────────────────────────────────
+ 
+    def _compute_transform(self):
+        x_min, x_max, y_min, y_max = self.bounds
+        margin  = 60
+        scale_x = (WINDOW_W - 2 * margin) / (x_max - x_min)
+        scale_y = (WINDOW_H - 2 * margin) / (y_max - y_min)
+        self.scale = min(scale_x, scale_y)
+        track_w = (x_max - x_min) * self.scale
+        track_h = (y_max - y_min) * self.scale
+        self.ox  = (WINDOW_W - track_w) / 2 - x_min * self.scale
+        self.oy  = (WINDOW_H - track_h) / 2 - y_min * self.scale
+ 
+    def _tx(self, x): return x * self.scale + self.ox
+    def _ty(self, y): return y * self.scale + self.oy
+    def _txy(self, x, y): return self._tx(x), self._ty(y)
+ 
+    # ── Static track shapes ───────────────────────────────────────────────────
+ 
+    def _build_track_shapes(self):
+        sl = arcade.ShapeElementList()
+        if len(self.track_xy) < 2:
+            return sl
+        pts = [(self._tx(p[0]), self._ty(p[1])) for p in self.track_xy]
+        for i in range(len(pts) - 1):
+            sl.append(arcade.create_line(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1], TRACK_DARK, 18))
+        for i in range(len(pts) - 1):
+            sl.append(arcade.create_line(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1], TRACK_MID, 8))
+        return sl
+ 
+    # ── Update ────────────────────────────────────────────────────────────────
+ 
+    def on_update(self, delta_time: float):
+        if self.paused or self.frame_idx >= self.n_frames - 1:
+            return
+        speed     = SPEED_STEPS[self.speed_idx]
+        step_time = self.frame_step / speed
+        self._accumulator += delta_time
+        while self._accumulator >= step_time:
+            self._accumulator -= step_time
+            self.frame_idx = min(self.frame_idx + 1, self.n_frames - 1)
+ 
+    # ── Draw ──────────────────────────────────────────────────────────────────
+ 
+    def on_draw(self):
+        self.clear()
+        self._track_list.draw()
+ 
+        # Corner labels
+        for c in self.corners:
+            sx, sy = self._txy(c["x"], c["y"])
+            arcade.draw_text(
+                str(c["number"]) + c.get("letter", ""),
+                sx, sy, color=(120, 120, 120),
+                font_size=CORNER_SIZE, anchor_x="center", anchor_y="center",
+            )
+ 
+        # Cars
+        fi = self.frame_idx
+        for drv in self.drivers:
+            xy = self.positions[drv][fi]
+            if np.isnan(xy[0]):
+                continue
+            sx, sy = self._txy(xy[0], xy[1])
+            color  = _hex(self.meta[drv]["color"])
+            arcade.draw_circle_filled(sx, sy, CAR_RADIUS, color)
+            arcade.draw_circle_outline(sx, sy, CAR_RADIUS, (255, 255, 255), 1)
+            arcade.draw_text(
+                self.meta[drv]["abbr"],
+                sx, sy + CAR_RADIUS + 2,
+                color=(255, 255, 255), font_size=LABEL_SIZE, bold=True,
+                anchor_x="center", anchor_y="bottom",
+            )
+ 
+        self._draw_hud()
+        self._draw_legend()
+        self._draw_controls_hint()
+ 
+    def _draw_hud(self):
+        event_name = self.session.event["EventName"]
+        arcade.draw_text(
+            f"{config.YEAR} {event_name} — Race Replay",
+            WINDOW_W / 2, WINDOW_H - 20,
+            color=(255, 255, 255), font_size=16, bold=True,
+            anchor_x="center", anchor_y="top",
+        )
+        t = self.time_axis[self.frame_idx]
+        arcade.draw_text(
+            str(datetime.timedelta(seconds=int(t))),
+            WINDOW_W - 20, WINDOW_H - 20,
+            color=(255, 255, 255), font_size=14, bold=True,
+            anchor_x="right", anchor_y="top",
+        )
+        status = f"{'⏸  PAUSED  |  ' if self.paused else ''}Speed: {SPEED_STEPS[self.speed_idx]}×"
+        arcade.draw_text(
+            status, 20, WINDOW_H - 20,
+            color=(255, 215, 0), font_size=12, bold=True,
+            anchor_x="left", anchor_y="top",
+        )
+ 
+    def _draw_legend(self):
+        col_w = 200
+        row_h = 18
+        cols  = 2
+        pad   = 12
+        n     = len(self.drivers)
+        rows  = (n + cols - 1) // cols
+        box_h = rows * row_h + pad * 2
+        box_w = cols * col_w + pad * 2
+        bx    = WINDOW_W - box_w - 10
+        by    = 10
+ 
+        arcade.draw_lrbt_rectangle_filled(bx, bx + box_w, by, by + box_h, (20, 20, 20, 180))
+ 
+        for i, drv in enumerate(self.drivers):
+            col = i % cols
+            row = i // cols
+            x   = bx + pad + col * col_w
+            y   = by + pad + (rows - 1 - row) * row_h
+            color = _hex(self.meta[drv]["color"])
+            arcade.draw_rectangle_filled(x + 6, y + 6, 12, 12, color)
+            arcade.draw_text(
+                f"  {self.meta[drv]['abbr']} — {self.meta[drv]['team']}",
+                x + 14, y, color=(220, 220, 220), font_size=9,
+                anchor_x="left", anchor_y="bottom",
+            )
+ 
+    def _draw_controls_hint(self):
+        arcade.draw_text(
+            "SPACE: pause  |  R: restart  |  ↑↓: speed  |  1-6: set speed  |  ESC: quit",
+            10, 10, color=(100, 100, 100), font_size=8,
+            anchor_x="left", anchor_y="bottom",
+        )
+ 
+    # ── Input ─────────────────────────────────────────────────────────────────
+ 
+    def on_key_press(self, key, modifiers):
+        if   key == arcade.key.SPACE:  self.paused = not self.paused
+        elif key == arcade.key.R:
+            self.frame_idx = 0; self._accumulator = 0.0; self.paused = False
+        elif key == arcade.key.UP:     self.speed_idx = min(self.speed_idx + 1, len(SPEED_STEPS) - 1)
+        elif key == arcade.key.DOWN:   self.speed_idx = max(self.speed_idx - 1, 0)
+        elif key == arcade.key.ESCAPE: arcade.exit()
+        elif key == arcade.key.KEY_1:  self.speed_idx = 0
+        elif key == arcade.key.KEY_2:  self.speed_idx = 1
+        elif key == arcade.key.KEY_3:  self.speed_idx = 2
+        elif key == arcade.key.KEY_4:  self.speed_idx = 3
+        elif key == arcade.key.KEY_5:  self.speed_idx = 4
+        elif key == arcade.key.KEY_6:  self.speed_idx = 5
+    def on_resize(self, width, height):
+        super().on_resize(width, height)
+        self._compute_transform()
+        self._track_list = self._build_track_shapes()
+# ── Public API — same interface as before ─────────────────────────────────────
 class RaceAnimator:
-    """
-    Builds and displays (or saves) a frame-by-frame race position replay.
-    """
-
     def __init__(
         self,
         session: fastf1.core.Session,
@@ -34,200 +239,11 @@ class RaceAnimator:
         self.session    = session
         self.frame_step = frame_step
         self.fps        = fps
-
-        print("[animator] Building driver metadata …")
-        self.meta = data_loader.get_driver_meta(session)
-
-        print("[animator] Synchronising positions …")
-        self.time_axis, self.positions = data_loader.build_synchronized_positions(
-            session, frame_step
-        )
-
-        print("[animator] Extracting track layout …")
-        self.track_xy, self.corners = track_map.get_track_from_circuit_info(session)
-        self.bounds = track_map.get_track_bounds(self.track_xy)
-
-        self._fig = None
-        self._anim = None
-
-    # ── Setup ────────────────────────────────────────────────────────────────
-
-    def _build_figure(self):
-        """Initialise figure, track background, car markers, legend, timer."""
-        plt.style.use("dark_background")
-        fig, ax = plt.subplots(figsize=(14, 10))
-        fig.patch.set_facecolor("#0F0F0F")
-        ax.set_facecolor("#0F0F0F")
-
-        event_name = self.session.event["EventName"]
-        fig.suptitle(
-            f"{config.YEAR} {event_name} — Race Replay",
-            color="white",
-            fontsize=14,
-            fontweight="bold",
-            y=0.98,
-        )
-
-        # Track outline
-        if len(self.track_xy) > 0:
-            ax.plot(
-                self.track_xy[:, 0],
-                self.track_xy[:, 1],
-                color="#2A2A2A",
-                linewidth=12,
-                solid_capstyle="round",
-                solid_joinstyle="round",
-                zorder=1,
-            )
-            ax.plot(
-                self.track_xy[:, 0],
-                self.track_xy[:, 1],
-                color="#444444",
-                linewidth=6,
-                solid_capstyle="round",
-                solid_joinstyle="round",
-                zorder=2,
-            )
-
-        # Corner numbers
-        for corner in self.corners:
-            ax.text(
-                corner["x"], corner["y"],
-                str(corner["number"]) + corner["letter"],
-                color="#666666",
-                fontsize=6,
-                ha="center", va="center",
-                zorder=3,
-            )
-
-        # Axis limits
-        x_min, x_max, y_min, y_max = self.bounds
-        ax.set_xlim(x_min, x_max)
-        ax.set_ylim(y_min, y_max)
-        ax.set_aspect("equal")
-        ax.axis("off")
-
-        # ── Car markers ──────────────────────────────────────────────────────
-        scatters  = {}   # driver_num -> scatter
-        labels    = {}   # driver_num -> text
-
-        drivers_on_track = [
-            d for d in self.positions if d in self.meta
-        ]
-
-        for drv in drivers_on_track:
-            color = self.meta[drv]["color"]
-            abbr  = self.meta[drv]["abbr"]
-
-            sc = ax.scatter(
-                [], [],
-                s=config.CAR_MARKER_SIZE ** 2,
-                color=color,
-                zorder=10,
-                edgecolors="white",
-                linewidths=0.5,
-            )
-            txt = ax.text(
-                0, 0, abbr,
-                color="white",
-                fontsize=6,
-                fontweight="bold",
-                ha="center", va="bottom",
-                zorder=11,
-            )
-            scatters[drv] = sc
-            labels[drv]   = txt
-
-        # ── Legend ───────────────────────────────────────────────────────────
-        legend_handles = [
-            mpatches.Patch(
-                color=self.meta[d]["color"],
-                label=f"{self.meta[d]['abbr']} — {self.meta[d]['team']}",
-            )
-            for d in drivers_on_track
-        ]
-        ax.legend(
-            handles=legend_handles,
-            loc="upper left",
-            fontsize=6,
-            framealpha=0.2,
-            facecolor="#111111",
-            edgecolor="#333333",
-            labelcolor="white",
-            ncol=2,
-        )
-
-        # ── Timer text ───────────────────────────────────────────────────────
-        timer_text = ax.text(
-            0.99, 0.99,
-            "",
-            transform=ax.transAxes,
-            color="white",
-            fontsize=12,
-            fontweight="bold",
-            ha="right", va="top",
-        )
-
-        return fig, ax, scatters, labels, timer_text
-
-    # ── Animation ────────────────────────────────────────────────────────────
-
-    def _make_animation(self):
-        fig, ax, scatters, labels, timer_text = self._build_figure()
-
-        n_frames = len(self.time_axis)
-        drivers  = list(scatters.keys())
-
-        def _update(frame_idx: int):
-            t = self.time_axis[frame_idx]
-
-            for drv in drivers:
-                xy = self.positions[drv][frame_idx]
-                if np.isnan(xy[0]):
-                    scatters[drv].set_offsets([[np.nan, np.nan]])
-                    labels[drv].set_visible(False)
-                else:
-                    scatters[drv].set_offsets([xy])
-                    labels[drv].set_position((xy[0], xy[1]))
-                    labels[drv].set_visible(True)
-
-            # Timer
-            elapsed = str(datetime.timedelta(seconds=int(t)))
-            timer_text.set_text(elapsed)
-
-            return list(scatters.values()) + list(labels.values()) + [timer_text]
-
-        anim = animation.FuncAnimation(
-            fig,
-            _update,
-            frames=n_frames,
-            interval=1000 / self.fps,
-            blit=True,
-        )
-        return fig, anim
-
-    # ── Public API ───────────────────────────────────────────────────────────
-
     def show(self):
-        """Open interactive matplotlib window."""
-        self._fig, self._anim = self._make_animation()
-        plt.tight_layout()
-        plt.show()
-
+        window = RaceWindow(self.session, self.frame_step, self.fps)
+        arcade.run()
     def save(self, path: str, dpi: int = 150):
-        """
-        Export animation to a file.
-
-        Args:
-            path: Output path, e.g. 'replay.mp4' or 'replay.gif'
-            dpi:  Render resolution.
-        """
-        self._fig, self._anim = self._make_animation()
-        writer = (
-            animation.PillowWriter(fps=self.fps)
-            if path.endswith(".gif")
-            else animation.FFMpegWriter(fps=self.fps, bitrate=3000)
+        raise NotImplementedError(
+            "Arcade backend does not support video export.\n"
+            "Rename animator_mpl.py to animator.py to save videos."
         )
-        print(f"[animator] Saving to {path} …")
-        self._anim.save(path, writer=writer, dpi=dpi)
-        print(f"[animator] Done — {path}")

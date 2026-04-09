@@ -31,7 +31,7 @@ def load_session(gp: str | int, session_type: str = "R") -> fastf1.core.Session:
     enable_cache()
     session = fastf1.get_session(config.YEAR, gp, session_type)
     # Load position data + laps
-    session.load(telemetry=False, weather=False, messages=False, laps=True)
+    session.load(telemetry=True, weather=False, messages=False, laps=True)
     return session
 
 
@@ -41,8 +41,8 @@ def get_driver_meta(session: fastf1.core.Session) -> dict[str, dict]:
 
     Returns:
         {
-          '1': {'abbr': 'VER', 'team': 'Red Bull Racing', 'color': '#3671C6'},
-          ...
+        '1': {'abbr': 'VER', 'team': 'Red Bull Racing', 'color': '#3671C6'},
+        ...
         }
     """
     meta = {}
