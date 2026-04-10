@@ -71,7 +71,8 @@ class RaceWindow(arcade.Window):
         self.drivers  = [d for d in self.positions if d in self.meta]
  
         self._compute_transform()
-        self._track_list = self._build_track_shapes()
+        # Pre-compute transformed track points for drawing
+        self._track_pts = self._build_track_points()
  
         print(f"[animator] Ready — {self.n_frames} frames, {len(self.drivers)} drivers")
  
@@ -82,29 +83,38 @@ class RaceWindow(arcade.Window):
         margin  = 60
         scale_x = (WINDOW_W - 2 * margin) / (x_max - x_min)
         scale_y = (WINDOW_H - 2 * margin) / (y_max - y_min)
-        self.scale = min(scale_x, scale_y)
-        track_w = (x_max - x_min) * self.scale
-        track_h = (y_max - y_min) * self.scale
-        self.ox  = (WINDOW_W - track_w) / 2 - x_min * self.scale
-        self.oy  = (WINDOW_H - track_h) / 2 - y_min * self.scale
+        self._scale = min(scale_x, scale_y)
+        track_w = (x_max - x_min) * self._scale
+        track_h = (y_max - y_min) * self._scale
+        self.ox  = (WINDOW_W - track_w) / 2 - x_min * self._scale
+        self.oy  = (WINDOW_H - track_h) / 2 - y_min * self._scale
  
-    def _tx(self, x): return x * self.scale + self.ox
-    def _ty(self, y): return y * self.scale + self.oy
+    def _tx(self, x): return x * self._scale + self.ox
+    def _ty(self, y): return y * self._scale + self.oy
     def _txy(self, x, y): return self._tx(x), self._ty(y)
  
-    # ── Static track shapes ───────────────────────────────────────────────────
+    # ── Track point cache ─────────────────────────────────────────────────────
  
-    def _build_track_shapes(self):
-        sl = arcade.ShapeElementList()
+    def _build_track_points(self):
+        """Pre-compute screen-space track points."""
         if len(self.track_xy) < 2:
-            return sl
-        pts = [(self._tx(p[0]), self._ty(p[1])) for p in self.track_xy]
+            return []
+        return [(self._tx(p[0]), self._ty(p[1])) for p in self.track_xy]
+
+    def _draw_track(self):
+        """Draw the track as two layers of lines (dark wide + mid narrow)."""
+        pts = self._track_pts
+        if len(pts) < 2:
+            return
         for i in range(len(pts) - 1):
-            sl.append(arcade.create_line(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1], TRACK_DARK, 18))
+            x0, y0 = pts[i]
+            x1, y1 = pts[i + 1]
+            arcade.draw_line(x0, y0, x1, y1, TRACK_DARK, 18)
         for i in range(len(pts) - 1):
-            sl.append(arcade.create_line(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1], TRACK_MID, 8))
-        return sl
- 
+            x0, y0 = pts[i]
+            x1, y1 = pts[i + 1]
+            arcade.draw_line(x0, y0, x1, y1, TRACK_MID, 8)
+
     # ── Update ────────────────────────────────────────────────────────────────
  
     def on_update(self, delta_time: float):
@@ -121,7 +131,7 @@ class RaceWindow(arcade.Window):
  
     def on_draw(self):
         self.clear()
-        self._track_list.draw()
+        self._draw_track()
  
         # Corner labels
         for c in self.corners:
@@ -224,10 +234,13 @@ class RaceWindow(arcade.Window):
         elif key == arcade.key.KEY_4:  self.speed_idx = 3
         elif key == arcade.key.KEY_5:  self.speed_idx = 4
         elif key == arcade.key.KEY_6:  self.speed_idx = 5
+
     def on_resize(self, width, height):
         super().on_resize(width, height)
         self._compute_transform()
-        self._track_list = self._build_track_shapes()
+        self._track_pts = self._build_track_points()
+
+
 # ── Public API — same interface as before ─────────────────────────────────────
 class RaceAnimator:
     def __init__(
@@ -239,9 +252,11 @@ class RaceAnimator:
         self.session    = session
         self.frame_step = frame_step
         self.fps        = fps
+
     def show(self):
         window = RaceWindow(self.session, self.frame_step, self.fps)
         arcade.run()
+
     def save(self, path: str, dpi: int = 150):
         raise NotImplementedError(
             "Arcade backend does not support video export.\n"
