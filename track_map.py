@@ -8,16 +8,6 @@ import fastf1
 
 
 def get_track_from_circuit_info(session: fastf1.core.Session):
-    """
-    Use FastF1's circuit_info to get corner labels.
-
-    Corner X/Y are already in the same coordinate space as the telemetry
-    position data — no rotation or offset transform is needed.
-
-    Returns:
-        track_xy : ndarray of shape (N, 2)
-        corners  : list of dicts with keys 'x', 'y', 'number', 'letter'
-    """
     circuit_info = session.get_circuit_info()
 
     corners = []
@@ -36,11 +26,6 @@ def get_track_from_circuit_info(session: fastf1.core.Session):
 
 
 def _build_track_outline(session: fastf1.core.Session) -> np.ndarray:
-    """
-    Build the track centre-line from the fastest lap's position data.
-    Falls back to a down-sampled cloud of all drivers if that fails.
-    """
-    # Primary: fastest lap gives a clean, ordered polyline
     try:
         fastest = session.laps.pick_fastest()
         pos = fastest.get_pos_data()
@@ -50,7 +35,6 @@ def _build_track_outline(session: fastf1.core.Session) -> np.ndarray:
     except Exception:
         pass
 
-    # Fallback: collect all on-track points from every driver
     all_x, all_y = [], []
     for _, df in session.pos_data.items():
         on_track = df[df["Status"] == "OnTrack"]
@@ -63,8 +47,6 @@ def _build_track_outline(session: fastf1.core.Session) -> np.ndarray:
 
     x = np.concatenate(all_x)
     y = np.concatenate(all_y)
-
-    # Thin the point cloud to ≈10 m resolution
     pts = np.unique(
         np.column_stack([np.round(x, -1), np.round(y, -1)]), axis=0
     )
@@ -72,9 +54,38 @@ def _build_track_outline(session: fastf1.core.Session) -> np.ndarray:
 
 
 def get_track_bounds(track_xy: np.ndarray, margin: float = 500.0) -> tuple:
-    """Return (x_min, x_max, y_min, y_max) with a margin for axis limits."""
     x_min = float(track_xy[:, 0].min()) - margin
     x_max = float(track_xy[:, 0].max()) + margin
     y_min = float(track_xy[:, 1].min()) - margin
     y_max = float(track_xy[:, 1].max()) + margin
     return x_min, x_max, y_min, y_max
+
+
+def build_cumulative_distances(track_xy: np.ndarray) -> np.ndarray:
+    """Returns cumulative arc-length distances along the track polyline."""
+    diffs = np.diff(track_xy, axis=0)
+    seg_lengths = np.hypot(diffs[:, 0], diffs[:, 1])
+    cum = np.concatenate([[0.0], np.cumsum(seg_lengths)])
+    return cum
+
+
+def point_at_distance(track_xy: np.ndarray, cum_dist: np.ndarray, d: float):
+    """Return (x, y) at distance d along the track (wraps around)."""
+    total = cum_dist[-1]
+    d = d % total
+    idx = np.searchsorted(cum_dist, d, side="right") - 1
+    idx = np.clip(idx, 0, len(track_xy) - 2)
+    seg_len = cum_dist[idx + 1] - cum_dist[idx]
+    if seg_len < 1e-6:
+        return float(track_xy[idx, 0]), float(track_xy[idx, 1])
+    t = (d - cum_dist[idx]) / seg_len
+    x = track_xy[idx, 0] + t * (track_xy[idx + 1, 0] - track_xy[idx, 0])
+    y = track_xy[idx, 1] + t * (track_xy[idx + 1, 1] - track_xy[idx, 1])
+    return float(x), float(y)
+
+
+def nearest_track_distance(track_xy: np.ndarray, cum_dist: np.ndarray, px: float, py: float) -> float:
+    """Nearest arc-length position on track to point (px, py)."""
+    dists = np.hypot(track_xy[:, 0] - px, track_xy[:, 1] - py)
+    idx = int(np.argmin(dists))
+    return float(cum_dist[idx])
